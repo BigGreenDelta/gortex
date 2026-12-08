@@ -409,6 +409,35 @@ var Servers = []ServerSpec{
 		MaxParallel: 10,
 	},
 	{
+		// ty is Astral's Rust-based Python type checker; `ty server`
+		// speaks LSP over stdio. It sits behind pyright and pyrefly so
+		// routing is unchanged for anyone who already has either one; it
+		// serves Python when neither is installed (a pyright alternate,
+		// jedi-language-server or pylsp, still wins). To prefer ty while
+		// pyright is installed, disable pyright (GORTEX_LSP_DISABLE or
+		// `enabled: false`): a raised .gortex.yaml priority moves only
+		// the eager enrichment pass, and queries can still start
+		// pyright. Unlike pyright, ty also advertises type hierarchy
+		// and implementation, which the pass gates on the advertised
+		// capabilities. ty cancels in-flight queries with
+		// ContentModified whenever an open document changes;
+		// Client.Call retries those. It keeps the didOpen lifecycle: ty
+		// does not notice on-disk edits to a file that was never
+		// opened, so NoDidOpen would serve stale positions.
+		Name:       "ty",
+		Command:    "ty",
+		Args:       []string{"server"},
+		Languages:  []string{"python"},
+		Extensions: []string{".py", ".pyi"},
+		LanguageIDs: map[string]string{
+			".py":  "python",
+			".pyi": "python",
+		},
+		Priority:    7,
+		Daemon:      true,
+		MaxParallel: 10,
+	},
+	{
 		Name:       "rust-analyzer",
 		Command:    "rust-analyzer",
 		Languages:  []string{"rust"},
