@@ -280,6 +280,8 @@ func fillImpactLive(ctx context.Context, g graph.Reader, result *ImpactResult, s
 	for _, id := range symbolIDs {
 		visited[id] = true
 	}
+	// Files walked as wiring at an earlier depth; same rule as reach.compute.
+	unlistedFiles := make(map[string]bool)
 	current := append([]string(nil), symbolIDs...)
 	edgesRemaining := maxLiveImpactEdges
 	for depth := 1; depth <= 3 && len(current) > 0; depth++ {
@@ -299,22 +301,48 @@ func fillImpactLive(ctx context.Context, g graph.Reader, result *ImpactResult, s
 		}
 		next := make([]string, 0)
 		candidates := make([]candidate, 0)
+		levelCandidate := make(map[string]int)
 		for _, id := range current {
 			for _, edge := range inEdges[id] {
 				edgesRemaining--
-				if edge == nil || visited[edge.From] {
+				if edge == nil {
 					continue
 				}
 				if edge.Kind == graph.EdgeDefines || edge.Kind == graph.EdgeMemberOf {
 					continue
 				}
+				if visited[edge.From] {
+					// Same rule as reach.compute: a call edge makes the
+					// source a module-level caller even when another edge
+					// kind reached it first, at this level or an earlier one.
+					if edge.Kind != graph.EdgeCalls {
+						continue
+					}
+					if i, ok := levelCandidate[edge.From]; ok {
+						if candidates[i].edge.Kind != graph.EdgeCalls {
+							candidates[i].edge = edge
+						}
+						continue
+					}
+					if unlistedFiles[edge.From] {
+						delete(unlistedFiles, edge.From)
+						levelCandidate[edge.From] = len(candidates)
+						candidates = append(candidates, candidate{id: edge.From, edge: edge})
+					}
+					continue
+				}
 				visited[edge.From] = true
 				next = append(next, edge.From)
+				levelCandidate[edge.From] = len(candidates)
 				candidates = append(candidates, candidate{id: edge.From, edge: edge})
 			}
 		}
 
-		nodes, err := getImpactNodesContext(ctx, g, next)
+		candidateIDs := make([]string, len(candidates))
+		for i := range candidates {
+			candidateIDs[i] = candidates[i].id
+		}
+		nodes, err := getImpactNodesContext(ctx, g, candidateIDs)
 		if err != nil {
 			result.Truncated = true
 			return
@@ -326,7 +354,13 @@ func fillImpactLive(ctx context.Context, g graph.Reader, result *ImpactResult, s
 				break
 			}
 			n := nodes[candidate.id]
-			if n == nil || n.Kind == graph.KindFile || n.Kind == graph.KindImport {
+			if n == nil {
+				continue
+			}
+			if !reach.TierNode(n.Kind, candidate.edge.Kind) {
+				if n.Kind == graph.KindFile {
+					unlistedFiles[n.ID] = true
+				}
 				continue
 			}
 			if emitted >= maxImpactEntriesPerTier {
@@ -449,7 +483,9 @@ func fillImpactFromReach(ctx context.Context, r graph.Reader, result *ImpactResu
 					break
 				}
 				n := nodes[entry.ID]
-				if n == nil || n.Kind == graph.KindFile || n.Kind == graph.KindImport {
+				// The reach tiers were classified by reach.TierNode, which
+				// lists a file only as a module-level caller.
+				if n == nil || n.Kind == graph.KindImport {
 					continue
 				}
 				out = append(out, ImpactEntry{
@@ -526,7 +562,7 @@ func fillImpactFromReach(ctx context.Context, r graph.Reader, result *ImpactResu
 				break
 			}
 			n := nodes[entry.ID]
-			if n == nil || n.Kind == graph.KindFile || n.Kind == graph.KindImport {
+			if n == nil || n.Kind == graph.KindImport {
 				continue
 			}
 			result.ByDepth[depth] = append(result.ByDepth[depth], ImpactEntry{
